@@ -16,6 +16,9 @@ TRANSPOSITION_TABLE = {} # key : CacheEntry
 WIN_SCORE = 10000 # higher value than max value that the evaluation function would return 
 #SEARCH_TIME_LIMIT = 1 # 1 second to apply alpha beta searching for potential moves
 
+class SearchTimeout(Exception):
+    pass
+
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
     def __init__(self):
@@ -103,7 +106,7 @@ class StudentAgent(Agent):
         TRANSPOSITION_TABLE[cur_state_key] = self.CacheEntry(depth+1, bound, best, best_move)
         return best
 
-    def best_move(self, board, reserves, player, opponent):
+    def best_move(self, board, reserves, player, opponent, depth, deadline):
         best_val, best_action = -math.inf, None
         alpha, beta = -math.inf, math.inf
         for mv in get_valid_moves(board, reserves, player):
@@ -122,6 +125,23 @@ class StudentAgent(Agent):
         Agent.step in agents/agent.py explains each argument and the time limit.
         """
         start = time.perf_counter()
+        margin = 0.2
+        deadline = start + STEP_TIME_LIMIT - margin
+
+        best_move = random_move(board, reserves, player)
+
+        # Iterative depth search
+        depth = 1
+
+        while time.perf_counter() < deadline:
+            try:
+                result = self.best_move(board, reserves, player, opponent, depth, deadline)
+                if result is None:
+                    break
+                best_move = result
+                depth += 1
+            except SearchTimeout:
+                break
         # ALLOW_MOVES and WIN_LENGTH (from constants) are the rule flags of this game.
         # helpers.get_valid_moves / check_winner already respect them; your own
         # move generator and evaluation function must too.
@@ -130,16 +150,10 @@ class StudentAgent(Agent):
         # first ply, need to initialize tree
         # if self.MCTS == None:
         #     self.MCTS = Node(self.MCTS, board, reserves, player)
-        try:
-            result = self.best_move(board, reserves, player, opponent)
-            self.counter += 1
-        except BaseException:
-            traceback.print_exc()
-            raise
-        
-        print(f"result is {result} at call {self.counter}")
+        print("depth =", depth - 1)
+        print("Total elapsed time =", time.perf_counter() - start)
 
-        #return random_move(board, reserves, player)
+        return best_move
         
     # def ucb(exploitation_i, visits_to_parent, visits_to_i):
     #     """Returns upper bound of a confidence interval for node i.
