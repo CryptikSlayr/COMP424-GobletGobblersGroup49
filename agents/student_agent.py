@@ -22,7 +22,7 @@ class StudentAgent(Agent):
 
     def _setup(self, board):
         """This runs one time per game. It saves information that remains 
-        constant, because the obstacle always stays in the same posiiton. 
+        constant, because the obstacle always stays in the same position. 
             -live_lines: the lines that don't touch the obstacle 
             -cell_value: how many live lines go through each square, note that
                         the higher this value is, the better the square.
@@ -40,34 +40,30 @@ class StudentAgent(Agent):
         A positive score is good for the player, whereas a negative score is 
         good for the opponent (bad for the player).
 
-        For each line that can still be won, count each player's pieces. If only 
-        one player is in the line, they get 1, 10 or 100 points for 1,2,3 pieces and a
-        line with both players counts as 0.
+        For each line that can still be won, we verify if each player can still complete
+        it. Recall that a player can only complete a line if every square in it is theirs or 
+        has a larger piece in their reserve or on the board that can cover a smaller piece along the line. 
+        This could give 1, 10, 100 points for 1, 2, 3 pieces that are already on the line. 
+        If they cannot do so, then 0 points for this line. 
 
         Some notes: this does not check for wins/losses. So must check those
         before calling this function. Scores stay between the -1000 to 1000 range,
-        so must have WIN_SCORE be bigger. Also, to_move isn't in-use here; will
-        be used for version 2.  
+        so must have WIN_SCORE be bigger.  
         """
         if self.live_lines is None:
             self._setup(board)
-        owners, _ = top_view(board)
+        owners, sizes = top_view(board)
         own = owners.tolist()
-        opp = 3 - player
+        opponent = 3 - player
+        size = sizes.tolist()
+        playerMax = self._largest_available(reserves, own, size, player)
+        opponentMax = self._largest_available(reserves, own, size, opponent)
         score = 0
         for line in self.live_lines:
-            mine = theirs = 0
-            for r, c in line:
-                if own[r][c] == player:
-                    mine += 1
-                elif own[r][c] == opp:
-                    theirs += 1
-            if theirs == 0:
-                score +=  LINE_WEIGHTS[mine]   
-            elif mine == 0:
-                score -= LINE_WEIGHTS[theirs]   
+            score += self._line_score(line, own, size, player, playerMax)
+            score -= self._line_score(line, own, size, opponent, opponentMax)  
         return score
-    
+
     def guess(self, move, board, own, opp, best_move):
         """This gives a move a quick score, which allows us to sort the moves,
         from highest score to lowest. A high score means that it should be looked at sooner,
@@ -90,8 +86,34 @@ class StudentAgent(Agent):
                         s -= 100
                     break
         return s
-    
-    # Puts the previous best move first, 
+
+    def _largest_available(self, reserves, own, size, player):
+        """The size of the largest piece player can place somewhere on 
+        the board (from the reserve or one of player's top pieces that is already
+        on the board). Returns -1 if player has no pieces available."""
+        largest = -1
+        for s in (LARGE, MEDIUM, SMALL):
+            if reserves[player, s] > 0:
+                largest = s
+                break
+        for r in range(BOARD_SIZE):
+            for c in range(BOARD_SIZE):
+                if size[r][c] > largest and own[r][c] == player:
+                    largest = size[r][c]
+        return largest
+
+    def _line_score(self, line, own, size, player, playerMax):
+        """The points player can get from one line. 
+        Returns LINE_WEIGHTS[num. of player's pieces that are already set
+        on the line], else, 0 points if the player cannot fill the line."""
+        count = 0
+        for r, c in line:
+            if own[r][c] == player:
+                count += 1
+            elif size[r][c] >= playerMax:
+                return 0
+        return LINE_WEIGHTS[count]
+
     def order_moves(self, board, reserves, mover, moves, best_move=None):
         """Returns and sorts the moves to get the most promising one first.
         """
@@ -101,7 +123,6 @@ class StudentAgent(Agent):
         own = owners.tolist()
         opp = 3 - mover
         return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move), reverse=True)
-
 
     def step(self, board, reserves, player, opponent):
         """
