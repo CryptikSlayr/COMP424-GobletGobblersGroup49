@@ -40,9 +40,9 @@ class StudentAgent(Agent):
     def alphabeta(self, board, reserves, player, opponent, alpha, beta, max_turn, depth=0):
         w = check_winner(board, last_mover=opponent if max_turn else player)
         if w == opponent:
-            return -WIN_SCORE + depth
+            return -WIN_SCORE + depth # prefers win that happens later
         elif w == player:
-            return WIN_SCORE - depth
+            return WIN_SCORE - depth  # prefers win that happens sooner
         
         if depth == MAX_SEARCH_DEPTH:
             return self.evaluate(board)         # heuristic estimate
@@ -52,11 +52,11 @@ class StudentAgent(Agent):
         cached_val = TRANSPOSITION_TABLE.get(cur_state_key)
 
         if cached_val and cached_val.depth >= depth:    # only trust results searched at least as deep
-            if cached_val.bound == "EXACT":
+            if cached_val.bound == "EXACT": # no need to search
                 return cached_val.best_score
-            elif cached_val.bound == "LOWER":
+            elif cached_val.bound == "LOWER": # check if we have found better value for alpha
                 alpha = max(alpha, cached_val.score)
-            elif cached_val.bound == "UPPER":
+            elif cached_val.bound == "UPPER": # check if we have found lower value for beta
                 beta = min(beta, cached_val.score)
             if alpha >= beta:
                 return cached_val.best_score
@@ -82,16 +82,16 @@ class StudentAgent(Agent):
                 break                      # prune
 
         if max_turn:
-            if best <= orig_alpha:
+            if best <= orig_alpha: # true value is at most this
                 bound = "UPPER"
-            elif best >= beta:
+            elif best >= beta: # true value at least this
                 bound = "LOWER"
             else:
-                bound = "EXACT"
+                bound = "EXACT" # value is within alpha and beta range
         else:
-            if best >= orig_beta:
+            if best >= orig_beta: # every child scored at or above the original beta, not good enough for min
                 bound = "LOWER"
-            elif best <= alpha:
+            elif best <= alpha: # true value is at most this, max would not allow this move
                 bound = "UPPER"
             else:
                 bound = "EXACT"
