@@ -9,6 +9,8 @@ import time
 import math 
 
 LINE_WEIGHTS = (0, 1, 10, 100, 0)
+THREAT_WIN = 2000 
+FORK = 1000
 
 @register_agent("student_agent")          # do not change this string
 class StudentAgent(Agent):
@@ -46,8 +48,14 @@ class StudentAgent(Agent):
         This could give 1, 10, 100 points for 1, 2, 3 pieces that are already on the line. 
         If they cannot do so, then 0 points for this line. 
 
+        A threat consists of a line where a player already has 3 pieces on the line, and can
+        add a fourth one to fill in the line. Whoever moves next determines how dangerous/risky
+        it is. Furthermore, if the player with the threat has next move, then they can win right away,
+        whereas if the player that doesn't have the next move has 2 or more threats, then the other player
+        can only block one of them. 
+
         Some notes: this does not check for wins/losses. So must check those
-        before calling this function. Scores stay between the -1000 to 1000 range,
+        before calling this function. Scores stay between the -3000 to 3000 range,
         so must have WIN_SCORE be bigger.  
         """
         if self.live_lines is None:
@@ -59,10 +67,30 @@ class StudentAgent(Agent):
         playerMax = self._largest_available(reserves, own, size, player)
         opponentMax = self._largest_available(reserves, own, size, opponent)
         score = 0
+        myThreats = opponentThreats = 0
         for line in self.live_lines:
-            score += self._line_score(line, own, size, player, playerMax)
-            score -= self._line_score(line, own, size, opponent, opponentMax)  
+            mine = self._line_count(line, own, size, player, playerMax)
+            theirs = self._line_count(line, own, size, opponent, opponentMax)
+            if mine >= 0:
+                score += LINE_WEIGHTS[mine]
+                if mine == 3: 
+                    myThreats += 1
+            if theirs >= 0:
+                score -= LINE_WEIGHTS[theirs]
+                if theirs == 3:
+                    opponentThreats += 1
+        if to_move == player:
+            if myThreats > 0:
+                score += THREAT_WIN
+            elif opponentThreats >= 2:
+                score -= FORK
+        else:
+            if opponentThreats > 0:
+                score -= THREAT_WIN
+            elif myThreats >= 2:
+                score += FORK
         return score
+
 
     def guess(self, move, board, own, opp, best_move):
         """This gives a move a quick score, which allows us to sort the moves,
@@ -102,17 +130,17 @@ class StudentAgent(Agent):
                     largest = size[r][c]
         return largest
 
-    def _line_score(self, line, own, size, player, playerMax):
-        """The points player can get from one line. 
-        Returns LINE_WEIGHTS[num. of player's pieces that are already set
-        on the line], else, 0 points if the player cannot fill the line."""
+    def _line_count(self, line, own, size, player, playerMax):
+        """Check if the player can still complete the line, by looking at 
+        how many pieces the player already has on the line. If the player
+        can't complete the line, returns -1. """
         count = 0
         for r, c in line:
             if own[r][c] == player:
                 count += 1
             elif size[r][c] >= playerMax:
-                return 0
-        return LINE_WEIGHTS[count]
+                return -1
+        return count
 
     def order_moves(self, board, reserves, mover, moves, best_move=None):
         """Returns and sorts the moves to get the most promising one first.
