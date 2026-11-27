@@ -2,19 +2,20 @@
 from agents.agent import Agent
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view, state_key)
+                     check_endgame, random_move, copy_state, top_view, state_key, LINES)
 from agents.greedy_agent import after # not allowed to import
 from constants import *
 import numpy as np
 import time
 import math
-import traceback, random
+import traceback
 
-# C = math.sqrt(2)
 MAX_SEARCH_DEPTH = 1 # not determined yet, set to 1 for debugging purposes
 TRANSPOSITION_TABLE = {} # key : CacheEntry
 WIN_SCORE = 10000 # higher value than max value that the evaluation function would return 
-#SEARCH_TIME_LIMIT = 1 # 1 second to apply alpha beta searching for potential moves
+LINE_WEIGHTS = (0, 1, 10, 100, 0)
+THREAT_WIN = 2000 
+FORK = 1000
 
 class SearchTimeout(Exception):
     pass
@@ -27,7 +28,8 @@ class StudentAgent(Agent):
         super().__init__()
         self.name = "StudentAgent"
         self.counter = 0 # debug purposes
-        # self.MCTS = None
+        self.live_lines = None  
+        self.cell_value = None
 
     class CacheEntry():
         def __init__(self, depth, bound, best_score, best_move):
@@ -36,86 +38,225 @@ class StudentAgent(Agent):
             self.best_score = best_score
             self.best_move = best_move
 
-    # TODO : evaluation function
-    def evaluate(self, board):
-        return random.randint(-10, 10)
+    def print_transposition_table(self):
+        for key, value in TRANSPOSITION_TABLE.items():
+            #depth, bound, best_score, best_move = value
+            print(f"key : depth {value.depth}, bound {value.bound}, best score {value.best_score}, best move {value.best_move}")
 
-    def alphabeta(self, board, reserves, player, opponent, alpha, beta, max_turn, depth=0):
-        w = check_winner(board, last_mover=opponent if max_turn else player)
-        if w == opponent:
-            return -WIN_SCORE + depth # prefers win that happens later
-        elif w == player:
-            return WIN_SCORE - depth  # prefers win that happens sooner
-        
-        if depth == MAX_SEARCH_DEPTH:
-            return self.evaluate(board)         # heuristic estimate
+    def _setup(self, board):
+        """This runs one time per game. It saves information that remains 
+        constant, because the obstacle always stays in the same position. 
+            -live_lines: the lines that don't touch the obstacle 
+            -cell_value: how many live lines go through each square, note that
+                        the higher this value is, the better the square.
+        """
+        owners, _ = top_view(board)
+        self.live_lines = [line for line in LINES[WIN_LENGTH]
+                            if all(owners[r,c] != OBSTACLE for r,c in line)]
+        self.cell_value = [[0] * BOARD_SIZE for _ in range(BOARD_SIZE)]
+        for line in self.live_lines:
+            for r,c in line:
+                self.cell_value[r][c] += 1
 
-        orig_alpha, orig_beta = alpha, beta
-        cur_state_key = state_key(board, reserves, player if max_turn else opponent)
-        cached_val = TRANSPOSITION_TABLE.get(cur_state_key)
+    def evaluate(self, board, reserves, player, to_move):
+        """This gives a score for how good this board is for the player. 
+        A positive score is good for the player, whereas a negative score is 
+        good for the opponent (bad for the player).
 
-        if cached_val and cached_val.depth >= depth:    # only trust results searched at least as deep
-            if cached_val.bound == "EXACT": # no need to search
-                return cached_val.best_score
-            elif cached_val.bound == "LOWER": # check if we have found better value for alpha
-                alpha = max(alpha, cached_val.score)
-            elif cached_val.bound == "UPPER": # check if we have found lower value for beta
-                beta = min(beta, cached_val.score)
-            if alpha >= beta:
-                return cached_val.best_score
+        For each line that can still be won, we verify if each player can still complete
+        it. Recall that a player can only complete a line if every square in it is theirs or 
+        has a larger piece in their reserve or on the board that can cover a smaller piece along the line. 
+        This could give 1, 10, 100 points for 1, 2, 3 pieces that are already on the line. 
+        If they cannot do so, then 0 points for this line. 
 
-        best = -math.inf if max_turn else math.inf
-        best_move = None
-        mover = player if max_turn else opponent
-        # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
-        for mv in get_valid_moves(board, reserves, player):
-            b, r = after(board, reserves, mover, mv)
-            mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, depth + 1)
+        A threat consists of a line where a player already has 3 pieces on the line, and can
+        add a fourth one to fill in the line. Whoever moves next determines how dangerous/risky
+        it is. Furthermore, if the player with the threat has next move, then they can win right away,
+        whereas if the player that doesn't have the next move has 2 or more threats, then the other player
+        can only block one of them. 
+
+        Some notes: this does not check for wins/losses. So must check those
+        before calling this function. Scores stay between the -3000 to 3000 range,
+        so must have WIN_SCORE be bigger.  
+        """
+        if self.live_lines is None:
+            self._setup(board)
+        owners, sizes = top_view(board)
+        own = owners.tolist()
+        opponent = 3 - player
+        size = sizes.tolist()
+        playerMax = self._largest_available(reserves, own, size, player)
+        opponentMax = self._largest_available(reserves, own, size, opponent)
+        score = 0
+        myThreats = opponentThreats = 0
+        for line in self.live_lines:
+            mine = self._line_count(line, own, size, player, playerMax)
+            theirs = self._line_count(line, own, size, opponent, opponentMax)
+            if mine >= 0:
+                score += mine
+                if mine == 3: 
+                    myThreats += 1
+            if theirs >= 0:
+                score -= theirs
+                if theirs == 3:
+                    opponentThreats += 1
+        if to_move == player:
+            if myThreats > 0:
+                score += THREAT_WIN
+            elif opponentThreats >= 2:
+                score -= FORK
+        else:
+            if opponentThreats > 0:
+                score -= THREAT_WIN
+            elif myThreats >= 2:
+                score += FORK  
+        return score
+
+    def guess(self, move, board, own, opp, best_move):
+        """This gives a move a quick score, which allows us to sort the moves,
+        from highest score to lowest. A high score means that it should be looked at sooner,
+        as it is more promising. It checks where the piece comes from and where it
+        can go. 
+        """
+        if move == best_move:
+            return 1_000_000    # best move from last time goes 1st
+        r, c = move.dest
+        s = self.cell_value[r][c] * 10 + move.size  
+        if own[r][c] == opp:
+            s += 50
+        if move.src is not None:
+            sr, sc = move.src
+            # Check what's beneath the piece we lift, the first piece found
+            # is what gets discovered/uncovered. 
+            for k in range(move.size -1, -1, -1):
+                if board[sr, sc, k] != EMPTY:
+                    if board[sr, sc, k] == opp:
+                        s -= 100
+                    break
+        return s
+
+    def _largest_available(self, reserves, own, size, player):
+        """The size of the largest piece player can place somewhere on 
+        the board (from the reserve or one of player's top pieces that is already
+        on the board). Returns -1 if player has no pieces available."""
+        largest = -1
+        for s in (LARGE, MEDIUM, SMALL):
+            if reserves[player, s] > 0:
+                largest = s
+                break
+        for r in range(BOARD_SIZE):
+            for c in range(BOARD_SIZE):
+                if size[r][c] > largest and own[r][c] == player:
+                    largest = size[r][c]
+        return largest
+
+    def _line_count(self, line, own, size, player, playerMax):
+        """The points player can get from one line. 
+        Returns LINE_WEIGHTS[num. of player's pieces that are already set
+        on the line], else, 0 points if the player cannot fill the line."""
+        count = 0
+        for r, c in line:
+            if own[r][c] == player:
+                count += 1
+            elif size[r][c] >= playerMax:
+                return 0
+        return LINE_WEIGHTS[count]
+
+    def order_moves(self, board, reserves, mover, moves, best_move=None):
+        """Returns and sorts the moves to get the most promising one first.
+        """
+        if self.live_lines is None:
+            self._setup(board)
+        owners, _ = top_view(board)
+        own = owners.tolist()
+        opp = 3 - mover
+        return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move), reverse=True)
+
+    def alphabeta(self, board, reserves, player, opponent, alpha, beta, max_turn, max_depth, depth=0):
+        try:
+            w = check_winner(board, last_mover=opponent if max_turn else player)
+            if w == opponent:
+                return -WIN_SCORE + depth # prefers win that happens later
+            elif w == player:
+                return WIN_SCORE - depth  # prefers win that happens sooner
+
+            if depth == max_depth:
+                return self.evaluate(board, reserves, player, opponent)  # heuristic estimate
+
+            orig_alpha, orig_beta = alpha, beta
+            cur_state_key = state_key(board, reserves, player if max_turn else opponent)
+            cached_val = TRANSPOSITION_TABLE.get(cur_state_key)
+
+            if cached_val and cached_val.depth >= depth:    # only trust results searched at least as deep
+                if cached_val.bound == "EXACT": # no need to search
+                    return cached_val.best_score
+                elif cached_val.bound == "LOWER": # check if we have found better value for alpha
+                    alpha = max(alpha, cached_val.score)
+                elif cached_val.bound == "UPPER": # check if we have found lower value for beta
+                    beta = min(beta, cached_val.score)
+                if alpha >= beta:
+                    return cached_val.best_score
+
+            best = -math.inf if max_turn else math.inf
+            best_move = None
+            mover = player if max_turn else opponent
+            # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
+            for mv in get_valid_moves(board, reserves, player):
+                b, r = after(board, reserves, mover, mv)
+                mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, max_depth, depth + 1)
+
+                if max_turn:
+                    if mv_score > best:
+                        best, best_move = mv_score, mv
+                    alpha = max(alpha, best)
+                else:
+                    if mv_score < best:
+                        best, best_move = mv_score, mv
+                    beta = min(beta, best)
+
+                if alpha >= beta:
+                    break                      # prune
 
             if max_turn:
-                if mv_score > best:
-                    best, best_move = mv_score, mv
-                alpha = max(alpha, best)
+                if best <= orig_alpha: # true value is at most this
+                    bound = "UPPER"
+                elif best >= beta: # true value at least this
+                    bound = "LOWER"
+                else:
+                    bound = "EXACT" # value is within alpha and beta range
             else:
-                if mv_score < best:
-                    best, best_move = mv_score, mv
-                beta = min(beta, best)
+                if best >= orig_beta: # every child scored at or above the original beta, not good enough for min
+                    bound = "LOWER"
+                elif best <= alpha: # true value is at most this, max would not allow this move
+                    bound = "UPPER"
+                else:
+                    bound = "EXACT"
 
-            if alpha >= beta:
-                break                      # prune
+            # label="Max" if max_turn else "Min"
+            # print(f"{label} move has been added to cache with alpha={alpha} and beta={beta}", end=" ")
+            # print(best_move)
+            TRANSPOSITION_TABLE[cur_state_key] = self.CacheEntry(depth+1, bound, best, best_move)
+            return best
+        except BaseException:
+            traceback.print_exc()
+            raise
 
-        if max_turn:
-            if best <= orig_alpha: # true value is at most this
-                bound = "UPPER"
-            elif best >= beta: # true value at least this
-                bound = "LOWER"
-            else:
-                bound = "EXACT" # value is within alpha and beta range
-        else:
-            if best >= orig_beta: # every child scored at or above the original beta, not good enough for min
-                bound = "LOWER"
-            elif best <= alpha: # true value is at most this, max would not allow this move
-                bound = "UPPER"
-            else:
-                bound = "EXACT"
-
-        #print(path.pop())
-        label="Max" if max_turn else "Min"
-        print(f"{label} move has been added to cache with alpha={alpha} and beta={beta}", end=" ")
-        print(best_move)
-        TRANSPOSITION_TABLE[cur_state_key] = self.CacheEntry(depth+1, bound, best, best_move)
-        return best
-
-    def best_move(self, board, reserves, player, opponent, depth, deadline):
-        best_val, best_action = -math.inf, None
+    def best_move(self, board, reserves, player, opponent, max_depth):
+        best_val, best_move = -math.inf, None
         alpha, beta = -math.inf, math.inf
-        for mv in get_valid_moves(board, reserves, player):
-            val = self.alphabeta(board, reserves, player, opponent, alpha, beta, True)
+        moves = self.order_moves(board, reserves, player, get_valid_moves(board, reserves, player))
+        for move in moves:
+            val = self.alphabeta(board, reserves, player, opponent, alpha, beta, True, max_depth)
             if val > best_val:
-                best_val, best_action = val, mv
+                best_val, best_move = val, move
             alpha = max(alpha, best_val)   # keep updating alpha at the root too
-            print(val)
-        return best_action
+            #print(val)
+        try:
+            self.print_transposition_table()
+        except BaseException:
+            traceback.print_exc()
+            raise
+        return best_move
 
     def step(self, board, reserves, player, opponent):
         """Return the Move you want to play.
@@ -131,15 +272,17 @@ class StudentAgent(Agent):
         best_move = random_move(board, reserves, player)
 
         # Iterative depth search
-        depth = 1
+        depth_limit = 1
 
         while time.perf_counter() < deadline:
             try:
-                result = self.best_move(board, reserves, player, opponent, depth, deadline)
+                if self.live_lines is None:
+                    self._setup(board)
+                result = self.best_move(board, reserves, player, opponent, depth_limit)
                 if result is None:
                     break
                 best_move = result
-                depth += 1
+                depth_limit += 1
             except SearchTimeout:
                 break
         # ALLOW_MOVES and WIN_LENGTH (from constants) are the rule flags of this game.
@@ -147,27 +290,8 @@ class StudentAgent(Agent):
         # move generator and evaluation function must too.
         # TODO: replace with your search. Keep (time.perf_counter() - start) < STEP_TIME_LIMIT - margin.
 
-        # first ply, need to initialize tree
-        # if self.MCTS == None:
-        #     self.MCTS = Node(self.MCTS, board, reserves, player)
-        print("depth =", depth - 1)
-        print("Total elapsed time =", time.perf_counter() - start)
+        #print("depth =", depth_limit - 1)
+        #print("Total elapsed time =", time.perf_counter() - start)
 
         return best_move
         
-    # def ucb(exploitation_i, visits_to_parent, visits_to_i):
-    #     """Returns upper bound of a confidence interval for node i.
-    #     """
-    #     return (exploitation_i + (C * math.sqrt(math.log(visits_to_parent)/visits_to_i)))
-
-# class Node:
-#     def __init__(self, board, reserves, player, parent=None, action=None):
-#         """ Set up a node of the search graph for a state.
-#         """
-#         self.state = board
-#         self.parent = parent
-#         self.action = action
-#         self.children = []
-#         #self.untried_actions = get_valid_moves(board, reserves, player)
-#         self.win = 0 # try to keep as integers & fractions to avoid floating point issues
-#         self.visits = 0
