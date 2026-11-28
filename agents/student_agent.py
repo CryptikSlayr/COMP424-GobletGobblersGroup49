@@ -92,16 +92,24 @@ class StudentAgent(Agent):
         return score
 
 
-    def guess(self, move, board, own, opp, best_move):
+    def guess(self, move, board, own, opp, best_move, win_squares, block_squares, threat_squares):
         """This gives a move a quick score, which allows us to sort the moves,
         from highest score to lowest. A high score means that it should be looked at sooner,
         as it is more promising. It checks where the piece comes from and where it
-        can go. 
-        """
+        can go. Winning moves are first. Then, the next ones are the moves that block the
+        opponent's 3-in-a-line, and then moves that turn 2-in-a-line into a 3. To break a tie,
+        must look at how "good" the square is, the piece size and whether or not it
+        covers or uncovers an opponent's piece."""
         if move == best_move:
             return 1_000_000    # best move from last time goes 1st
         r, c = move.dest
+        if (r, c) in win_squares:
+            return 100_000
         s = self.cell_value[r][c] * 10 + move.size  
+        if (r, c) in block_squares:
+            s += 10_000
+        if (r, c) in threat_squares:
+            s += 1_000
         if own[r][c] == opp:
             s += 50
         if move.src is not None:
@@ -142,15 +150,36 @@ class StudentAgent(Agent):
                 return -1
         return count
 
+    def _open_lines(self, own, size, player, playerMax, n):
+        """Return the lines which have exactly n pieces placed by the player
+        and that can still complete the line."""
+        return [line for line in self.live_lines if self._line_count(line, own, size, player, playerMax) == n] 
+
+    def _squares(self, lines, own, skip_player=None):
+        """Return the set of squares on these lines, skipping the squares whose top piece already belongs to skip_player."""
+        squares = set()
+        for line in lines:
+            for r, c in line:
+                if own[r][c] != skip_player:
+                    squares.add((r,c))
+        return squares
+
     def order_moves(self, board, reserves, mover, moves, best_move=None):
-        """Returns and sorts the moves to get the most promising one first.
-        """
+        """Returns the sorted moves, the most promising one coming first. 
+        It locates the squares that win, block the opponent's threat or builds a new
+        threat and gives those moves a big bonus."""
         if self.live_lines is None:
             self._setup(board)
-        owners, _ = top_view(board)
+        owners, sizes = top_view(board)
         own = owners.tolist()
+        size = sizes.tolist()
         opp = 3 - mover
-        return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move), reverse=True)
+        moverMax = self._largest_available(reserves, own, size, mover)
+        oppMax = self._largest_available(reserves, own, size, opp)
+        win_squares = self._squares(self._open_lines(own, size, mover, moverMax, 3), own, mover)
+        block_squares = self._squares(self._open_lines(own, size, opp, oppMax, 3), own)
+        threat_squares = self._squares(self._open_lines(own, size, mover, moverMax, 2), own, mover)
+        return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move, win_squares, block_squares, threat_squares), reverse=True)
 
     def step(self, board, reserves, player, opponent):
         """
