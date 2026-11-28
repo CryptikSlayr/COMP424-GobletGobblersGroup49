@@ -93,11 +93,11 @@ class StudentAgent(Agent):
             mine = self._line_count(line, own, size, player, playerMax)
             theirs = self._line_count(line, own, size, opponent, opponentMax)
             if mine >= 0:
-                score += mine
+                score += LINE_WEIGHTS[mine]
                 if mine == 3: 
                     myThreats += 1
             if theirs >= 0:
-                score -= theirs
+                score -= LINE_WEIGHTS[theirs]
                 if theirs == 3:
                     opponentThreats += 1
         if to_move == player:
@@ -151,16 +151,16 @@ class StudentAgent(Agent):
         return largest
 
     def _line_count(self, line, own, size, player, playerMax):
-        """The points player can get from one line. 
-        Returns LINE_WEIGHTS[num. of player's pieces that are already set
-        on the line], else, 0 points if the player cannot fill the line."""
+        """Check if the player can still complete the line, by looking at 
+        how many pieces the player already has on the line. If the player
+        can't complete the line, returns -1. """
         count = 0
         for r, c in line:
             if own[r][c] == player:
                 count += 1
             elif size[r][c] >= playerMax:
-                return 0
-        return LINE_WEIGHTS[count]
+                return -1
+        return count
 
     def order_moves(self, board, reserves, mover, moves, best_move=None):
         """Returns and sorts the moves to get the most promising one first.
@@ -251,11 +251,11 @@ class StudentAgent(Agent):
                 best_val, best_move = val, move
             alpha = max(alpha, best_val)   # keep updating alpha at the root too
             #print(val)
-        try:
-            self.print_transposition_table()
-        except BaseException:
-            traceback.print_exc()
-            raise
+        # try:
+        #     self.print_transposition_table()
+        # except BaseException:
+        #     traceback.print_exc()
+        #     raise
         return best_move
 
     def step(self, board, reserves, player, opponent):
