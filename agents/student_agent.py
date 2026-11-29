@@ -1,9 +1,7 @@
 """Student agent: edit ONLY this file."""
 from agents.agent import Agent
 from store import register_agent
-from helpers import (Move, get_valid_moves, execute_move, check_winner,
-                     check_endgame, random_move, copy_state, top_view, state_key, LINES)
-from agents.greedy_agent import after # not allowed to import
+from helpers import (Move, get_valid_moves, execute_move, check_winner, check_endgame, random_move, copy_state, top_view, state_key, LINES)
 from constants import *
 import numpy as np
 import time
@@ -81,6 +79,9 @@ class StudentAgent(Agent):
         """
         if self.live_lines is None:
             self._setup(board)
+
+        assert self.live_lines is not None
+
         owners, sizes = top_view(board)
         own = owners.tolist()
         opponent = 3 - player
@@ -121,6 +122,7 @@ class StudentAgent(Agent):
         if move == best_move:
             return 1_000_000    # best move from last time goes 1st
         r, c = move.dest
+        assert self.cell_value is not None
         s = self.cell_value[r][c] * 10 + move.size  
         if own[r][c] == opp:
             s += 50
@@ -172,8 +174,11 @@ class StudentAgent(Agent):
         opp = 3 - mover
         return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move), reverse=True)
 
-    def alphabeta(self, board, reserves, player, opponent, alpha, beta, max_turn, max_depth, depth=0):
+    def alphabeta(self, board, reserves, player, opponent, alpha, beta, max_turn, max_depth, deadline, depth=0):
         try:
+            if time.perf_counter() >= deadline:
+                raise SearchTimeout
+            
             w = check_winner(board, last_mover=opponent if max_turn else player)
             if w == opponent:
                 return -WIN_SCORE + depth # prefers win that happens later
@@ -187,13 +192,13 @@ class StudentAgent(Agent):
             cur_state_key = state_key(board, reserves, player if max_turn else opponent)
             cached_val = TRANSPOSITION_TABLE.get(cur_state_key)
 
-            if cached_val and cached_val.depth >= depth:    # only trust results searched at least as deep
+            if cached_val and cached_val.depth >= max_depth - depth:    # only trust results searched at least as deep
                 if cached_val.bound == "EXACT": # no need to search
                     return cached_val.best_score
                 elif cached_val.bound == "LOWER": # check if we have found better value for alpha
-                    alpha = max(alpha, cached_val.score)
+                    alpha = max(alpha, cached_val.best_score)
                 elif cached_val.bound == "UPPER": # check if we have found lower value for beta
-                    beta = min(beta, cached_val.score)
+                    beta = min(beta, cached_val.best_score)
                 if alpha >= beta:
                     return cached_val.best_score
 
@@ -201,9 +206,10 @@ class StudentAgent(Agent):
             best_move = None
             mover = player if max_turn else opponent
             # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
-            for mv in get_valid_moves(board, reserves, player):
-                b, r = after(board, reserves, mover, mv)
-                mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, max_depth, depth + 1)
+            for mv in get_valid_moves(board, reserves, mover):
+                b, r = copy_state(board, reserves)
+                execute_move(b, r, mover, mv)
+                mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, max_depth, deadline, depth + 1)
 
                 if max_turn:
                     if mv_score > best:
@@ -235,18 +241,27 @@ class StudentAgent(Agent):
             # label="Max" if max_turn else "Min"
             # print(f"{label} move has been added to cache with alpha={alpha} and beta={beta}", end=" ")
             # print(best_move)
-            TRANSPOSITION_TABLE[cur_state_key] = self.CacheEntry(depth+1, bound, best, best_move)
+            TRANSPOSITION_TABLE[cur_state_key] = self.CacheEntry(max_depth - depth, bound, best, best_move)
             return best
+
+        except SearchTimeout:
+            raise
         except BaseException:
             traceback.print_exc()
             raise
 
-    def best_move(self, board, reserves, player, opponent, max_depth):
+    def best_move(self, board, reserves, player, opponent, max_depth, deadline):
         best_val, best_move = -math.inf, None
         alpha, beta = -math.inf, math.inf
         moves = self.order_moves(board, reserves, player, get_valid_moves(board, reserves, player))
         for move in moves:
-            val = self.alphabeta(board, reserves, player, opponent, alpha, beta, True, max_depth)
+            if time.perf_counter() >= deadline:
+                raise SearchTimeout
+            
+            b, r = copy_state(board, reserves)
+            execute_move(b, r, player, move)
+            val = self.alphabeta(b, r, player, opponent, alpha, beta, False, max_depth, deadline, 1)
+
             if val > best_val:
                 best_val, best_move = val, move
             alpha = max(alpha, best_val)   # keep updating alpha at the root too
@@ -278,7 +293,7 @@ class StudentAgent(Agent):
             try:
                 if self.live_lines is None:
                     self._setup(board)
-                result = self.best_move(board, reserves, player, opponent, depth_limit)
+                result = self.best_move(board, reserves, player, opponent, depth_limit, deadline)
                 if result is None:
                     break
                 best_move = result
