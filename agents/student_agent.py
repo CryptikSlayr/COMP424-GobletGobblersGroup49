@@ -3,14 +3,12 @@ from agents.agent import Agent
 from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
                      check_endgame, random_move, copy_state, top_view, state_key, LINES)
-from agents.greedy_agent import after # not allowed to import
 from constants import *
 import numpy as np
 import time
 import math
 import traceback
 
-MAX_SEARCH_DEPTH = 1 # not determined yet, set to 1 for debugging purposes
 TRANSPOSITION_TABLE = {} # key : CacheEntry
 WIN_SCORE = 10000 # higher value than max value that the evaluation function would return 
 LINE_WEIGHTS = (0, 1, 10, 100, 0)
@@ -33,15 +31,30 @@ class StudentAgent(Agent):
 
     class CacheEntry():
         def __init__(self, depth, bound, best_score, best_move):
+            """Groups all the information needed when storing an explored state of the game
+            into the transposition table of a round."""
             self.depth = depth
             self.bound = bound
             self.best_score = best_score
             self.best_move = best_move
 
-    def print_transposition_table(self):
+    def print_transposition_table(self): #debugging purposes
         for key, value in TRANSPOSITION_TABLE.items():
             #depth, bound, best_score, best_move = value
             print(f"key : depth {value.depth}, bound {value.bound}, best score {value.best_score}, best move {value.best_move}")
+
+    def after(self, board, reserves, player, move):
+        """Function as defined for the greedy agent.
+        Return the position after `player` plays `move`. The original arrays are not changed.
+
+        Takes:   board, reserves - the position before the move.
+                player          - the player who moves, 1 or 2.
+                move            - a legal Move for that player.
+        Returns: (board, reserves), new arrays with the move played.
+        """
+        b, r = copy_state(board, reserves)
+        execute_move(b, r, player, move)
+        return b, r
 
     def _setup(self, board):
         """This runs one time per game. It saves information that remains 
@@ -112,16 +125,25 @@ class StudentAgent(Agent):
                 score += FORK  
         return score
 
-    def guess(self, move, board, own, opp, best_move):
+    def guess(self, move, board, own, opp, best_move, win_squares, block_squares, threat_squares):
         """This gives a move a quick score, which allows us to sort the moves,
         from highest score to lowest. A high score means that it should be looked at sooner,
         as it is more promising. It checks where the piece comes from and where it
-        can go. 
+        can go. Winning moves are first. Then, the next ones are the moves that block the
+        opponent's 3-in-a-line, and then moves that turn 2-in-a-line into a 3. To break a tie,
+        must look at how "good" the square is, the piece size and whether or not it
+        covers or uncovers an opponent's piece.
         """
         if move == best_move:
             return 1_000_000    # best move from last time goes 1st
         r, c = move.dest
+        if (r, c) in win_squares:
+            return 100_000
         s = self.cell_value[r][c] * 10 + move.size  
+        if (r, c) in block_squares:
+            s += 10_000
+        if (r, c) in threat_squares:
+            s += 1_000
         if own[r][c] == opp:
             s += 50
         if move.src is not None:
@@ -162,17 +184,49 @@ class StudentAgent(Agent):
                 return -1
         return count
 
+    def _open_lines(self, own, size, player, playerMax, n):
+        """Return the lines which have exactly n pieces placed by the player
+        and that can still complete the line."""
+        return [line for line in self.live_lines if self._line_count(line, own, size, player, playerMax) == n] 
+
+    def _squares(self, lines, own, skip_player=None):
+        """Return the set of squares on these lines, skipping the squares whose top piece already belongs to skip_player."""
+        squares = set()
+        for line in lines:
+            for r, c in line:
+                if own[r][c] != skip_player:
+                    squares.add((r,c))
+        return squares
+
     def order_moves(self, board, reserves, mover, moves, best_move=None):
-        """Returns and sorts the moves to get the most promising one first.
+        """Returns the sorted moves, the most promising one coming first. 
+        It locates the squares that win, block the opponent's threat or builds a new
+        threat and gives those moves a big bonus.
         """
         if self.live_lines is None:
             self._setup(board)
-        owners, _ = top_view(board)
+        owners, sizes = top_view(board)
         own = owners.tolist()
+        size = sizes.tolist()
         opp = 3 - mover
-        return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move), reverse=True)
+        moverMax = self._largest_available(reserves, own, size, mover)
+        oppMax = self._largest_available(reserves, own, size, opp)
+        win_squares = self._squares(self._open_lines(own, size, mover, moverMax, 3), own, mover)
+        block_squares = self._squares(self._open_lines(own, size, opp, oppMax, 3), own)
+        threat_squares = self._squares(self._open_lines(own, size, mover, moverMax, 2), own, mover)
+        return sorted(moves, key=lambda move: self.guess(move, board, own, opp, best_move, win_squares, block_squares, threat_squares), reverse=True)
 
     def alphabeta(self, board, reserves, player, opponent, alpha, beta, max_turn, max_depth, depth=0):
+        """Searches max_depth levels in the search tree with alpha-beta pruning and scores the leaves
+        with evaluate().
+        A new search tree everytime it is the student agent's turn to play. A transposition table
+        stores the value, depth, bound type (exact, lower, upper), and best move per state hash.
+        The stored best move is then tried first the next time that state comes up, which improves
+        move ordering and optimizes performance.
+
+        Note : Iterative deepening approach, so the max_depth of the search is provided when alphabeta
+        is called from best_move() when it is the player's turn. 
+        """
         try:
             w = check_winner(board, last_mover=opponent if max_turn else player)
             if w == opponent:
@@ -200,9 +254,9 @@ class StudentAgent(Agent):
             best = -math.inf if max_turn else math.inf
             best_move = None
             mover = player if max_turn else opponent
-            # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
-            for mv in get_valid_moves(board, reserves, player):
-                b, r = after(board, reserves, mover, mv)
+            moves = self.order_moves(board, reserves, mover, get_valid_moves(board, reserves, mover))
+            for mv in moves:
+                b, r = self.after(board, reserves, mover, mv)
                 mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, max_depth, depth + 1)
 
                 if max_turn:
@@ -242,6 +296,9 @@ class StudentAgent(Agent):
             raise
 
     def best_move(self, board, reserves, player, opponent, max_depth):
+        """Return the best move to play according to alpha beta search, provided a maximum search depth
+        in the search tree.
+        """
         best_val, best_move = -math.inf, None
         alpha, beta = -math.inf, math.inf
         moves = self.order_moves(board, reserves, player, get_valid_moves(board, reserves, player))
@@ -250,12 +307,6 @@ class StudentAgent(Agent):
             if val > best_val:
                 best_val, best_move = val, move
             alpha = max(alpha, best_val)   # keep updating alpha at the root too
-            #print(val)
-        # try:
-        #     self.print_transposition_table()
-        # except BaseException:
-        #     traceback.print_exc()
-        #     raise
         return best_move
 
     def step(self, board, reserves, player, opponent):
