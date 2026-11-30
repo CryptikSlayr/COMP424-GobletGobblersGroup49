@@ -185,9 +185,25 @@ class StudentAgent(Agent):
             elif w == player:
                 return WIN_SCORE - depth  # prefers win that happens sooner
 
-            if depth == max_depth:
-                return self.evaluate(board, reserves, player, opponent)  # heuristic estimate
+            mover = player if max_turn else opponent
+            # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
+            
+            moves = get_valid_moves(board, reserves, mover)
+            if not moves:
+                if ALLOW_MOVES:
+                    # The player whose turn it is has no legal move and loses.
+                    return -WIN_SCORE + depth if max_turn else WIN_SCORE - depth
+            
+                if not get_valid_moves(board, reserves, 3 - mover):
+                    # Neither player can place a piece: draw.
+                    return 0
+            
+                            # Only this player is stuck: pass to the other player.
+                return self.alphabeta(board, reserves, player, opponent, alpha, beta, not max_turn, max_depth, deadline, depth + 1)
 
+            if depth >= max_depth:
+                return self.evaluate(board, reserves, player, mover)  # heuristic estimate
+            
             orig_alpha, orig_beta = alpha, beta
             cur_state_key = state_key(board, reserves, player if max_turn else opponent)
             cached_val = TRANSPOSITION_TABLE.get(cur_state_key)
@@ -204,9 +220,8 @@ class StudentAgent(Agent):
 
             best = -math.inf if max_turn else math.inf
             best_move = None
-            mover = player if max_turn else opponent
-            # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
-            for mv in get_valid_moves(board, reserves, mover):
+
+            for mv in moves:
                 b, r = copy_state(board, reserves)
                 execute_move(b, r, mover, mv)
                 mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, max_depth, deadline, depth + 1)
@@ -223,20 +238,12 @@ class StudentAgent(Agent):
                 if alpha >= beta:
                     break                      # prune
 
-            if max_turn:
-                if best <= orig_alpha: # true value is at most this
-                    bound = "UPPER"
-                elif best >= beta: # true value at least this
-                    bound = "LOWER"
-                else:
-                    bound = "EXACT" # value is within alpha and beta range
+            if best <= orig_alpha: # true value is at most this
+                bound = "UPPER"
+            elif best >= orig_beta: # true value at least this
+                bound = "LOWER"
             else:
-                if best >= orig_beta: # every child scored at or above the original beta, not good enough for min
-                    bound = "LOWER"
-                elif best <= alpha: # true value is at most this, max would not allow this move
-                    bound = "UPPER"
-                else:
-                    bound = "EXACT"
+                bound = "EXACT" # value is within alpha and beta range
 
             # label="Max" if max_turn else "Min"
             # print(f"{label} move has been added to cache with alpha={alpha} and beta={beta}", end=" ")
@@ -293,9 +300,16 @@ class StudentAgent(Agent):
             try:
                 if self.live_lines is None:
                     self._setup(board)
+
+                TRANSPOSITION_TABLE.clear()
                 result = self.best_move(board, reserves, player, opponent, depth_limit, deadline)
+
+                if time.perf_counter() >= deadline:
+                    break
+
                 if result is None:
                     break
+
                 best_move = result
                 depth_limit += 1
             except SearchTimeout:
