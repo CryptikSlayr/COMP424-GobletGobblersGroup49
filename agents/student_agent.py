@@ -346,7 +346,7 @@ class StudentAgent(Agent):
         Agent.step in agents/agent.py explains each argument and the time limit.
         """
         start = time.perf_counter()
-        margin = 0.2
+        margin = 0.4
         deadline = start + STEP_TIME_LIMIT - margin
 
         best_move = random_move(board, reserves, player)
