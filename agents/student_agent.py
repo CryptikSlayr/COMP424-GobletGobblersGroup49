@@ -127,6 +127,16 @@ class StudentAgent(Agent):
                 score -= THREAT_WIN
             elif myThreats >= 2:
                 score += FORK  
+
+        # Reward control of strategically valuable squares.
+        assert self.cell_value is not None
+        for r in range(BOARD_SIZE):
+            for c in range(BOARD_SIZE):
+                if own[r][c] == player:
+                    score += 3 * self.cell_value[r][c]
+                elif own[r][c] == opponent:
+                    score -= 3 * self.cell_value[r][c]
+
         return score
 
     def guess(self, move, board, own, opp, best_move, win_squares, block_squares, threat_squares):
