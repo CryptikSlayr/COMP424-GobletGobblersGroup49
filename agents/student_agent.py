@@ -9,7 +9,6 @@ import time
 import math
 import traceback
 
-MAX_SEARCH_DEPTH = 1 # not determined yet, set to 1 for debugging purposes
 TRANSPOSITION_TABLE = {} # key : CacheEntry
 WIN_SCORE = 10000 # higher value than max value that the evaluation function would return 
 LINE_WEIGHTS = (0, 1, 10, 100, 0)
@@ -26,7 +25,6 @@ class StudentAgent(Agent):
         within INIT_TIME_LIMIT seconds."""
         super().__init__()
         self.name = "StudentAgent"
-        self.counter = 0 # debug purposes
         self.live_lines = None  
         self.cell_value = None
 
@@ -41,7 +39,6 @@ class StudentAgent(Agent):
 
     def print_transposition_table(self): #debugging purposes
         for key, value in TRANSPOSITION_TABLE.items():
-            #depth, bound, best_score, best_move = value
             print(f"key : depth {value.depth}, bound {value.bound}, best score {value.best_score}, best move {value.best_move}")
 
     def after(self, board, reserves, player, move):
@@ -254,7 +251,6 @@ class StudentAgent(Agent):
                 return WIN_SCORE - depth  # prefers win that happens sooner
 
             mover = player if max_turn else opponent
-            # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
             
             moves = get_valid_moves(board, reserves, mover)
             if not moves:
@@ -292,7 +288,6 @@ class StudentAgent(Agent):
 
             moves = self.order_moves(board, reserves, mover, moves)
 
-            # TODO : order the moves returned in get_valid_moves to begin with the most promising ones?
             for mv in moves:
                 b, r = self.after(board, reserves, mover, mv)
                 mv_score = self.alphabeta(b, r, player, opponent, alpha, beta, not max_turn, max_depth, deadline, depth + 1)
@@ -316,9 +311,6 @@ class StudentAgent(Agent):
             else:
                 bound = "EXACT" # value is within alpha and beta range
 
-            # label="Max" if max_turn else "Min"
-            # print(f"{label} move has been added to cache with alpha={alpha} and beta={beta}", end=" ")
-            # print(best_move)
             TRANSPOSITION_TABLE[cur_state_key] = self.CacheEntry(max_depth - depth, bound, best, best_move)
             return best
 
@@ -329,8 +321,8 @@ class StudentAgent(Agent):
             raise
 
     def best_move(self, board, reserves, player, opponent, max_depth, deadline):
-        """Return the best move to play according to alpha beta search, provided a maximum search depth
-        in the search tree.
+        """Return the best move to play according to minimax search with alpha-beta pruning,
+        provided a maximum search depth in the search tree.
         """
         best_val, best_move = -math.inf, None
         alpha, beta = -math.inf, math.inf
