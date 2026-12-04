@@ -4,10 +4,8 @@ from store import register_agent
 from helpers import (Move, get_valid_moves, execute_move, check_winner,
                      check_endgame, random_move, copy_state, top_view, state_key, LINES)
 from constants import *
-import numpy as np
 import time
 import math
-import traceback
 
 TRANSPOSITION_TABLE = {} # key : CacheEntry
 WIN_SCORE = 10000 # higher value than max value that the evaluation function would return 
@@ -315,9 +313,6 @@ class StudentAgent(Agent):
             return best
 
         except SearchTimeout:
-            raise
-        except BaseException:
-            traceback.print_exc()
             raise
 
     def best_move(self, board, reserves, player, opponent, max_depth, deadline):
